@@ -1,0 +1,73 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Random Chat</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;700&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0}body{font:16px 'Bricolage Grotesque',sans-serif;background:#14213d;color:#fff;height:100dvh;padding:env(safe-area-inset-top) 8px env(safe-area-inset-bottom)}
+[hidden]{display:none!important}input,button{font:inherit;border:0;border-radius:10px;padding:12px}button{background:#ffc300;color:#14213d;font-weight:700}button:disabled{opacity:.5}
+#start{max-width:360px;margin:auto;height:100%;display:flex;flex-direction:column;justify-content:center;gap:12px}h1{font-size:40px}
+#app{height:100%;display:grid;grid-template-rows:3fr auto 2fr;gap:8px;padding:8px 0}
+.stage{position:relative;background:#000;border-radius:14px;overflow:hidden;min-height:0}video{width:100%;height:100%;object-fit:cover}
+#me{position:absolute;right:8px;bottom:8px;width:28%;height:32%;border-radius:10px}.mirror{transform:scaleX(-1)}.blur{filter:blur(30px)}
+#status{position:absolute;left:8px;top:8px;background:#000a;padding:4px 10px;border-radius:8px}
+.bar,form{display:flex;gap:8px}.bar button{flex:1}#report{background:#e5383b;color:#fff}
+#chat{display:flex;flex-direction:column;gap:8px;min-height:0}#log{flex:1;overflow:auto;background:#fff1;border-radius:10px;padding:8px;overflow-wrap:anywhere}form input{flex:1;min-width:0}
+#admin{position:fixed;inset:5%;background:#fff;color:#14213d;border-radius:14px;padding:16px;overflow:auto}#admin p{margin:8px 0;overflow-wrap:anywhere}
+@media(min-width:800px){#app{grid-template-columns:2fr 1fr;grid-template-rows:1fr auto}#chat{grid-column:2;grid-row:1/3}}
+</style></head><body>
+<div id="start"><h1>Random Chat</h1><p>Meet someone new. No sign-up.</p>
+<input id="name" placeholder="Display name" maxlength="80" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+<input id="pass" type="password" placeholder="Password" hidden>
+<label><input type="checkbox" id="adult"> I’m 18 or older. No nudity, harassment or recording others.</label>
+<button id="go">Start</button><p id="err" role="alert"></p></div>
+<div id="app" hidden><div class="stage"><video id="them" autoplay playsinline class="blur"></video><video id="me" autoplay playsinline muted class="mirror"></video><div id="status"></div></div>
+<div class="bar"><button id="next">Next</button><button id="flip">Flip camera</button><button id="report">Report</button><button id="adm" hidden>Admin</button></div>
+<div id="chat"><div id="log"></div><form id="form"><input id="msg" placeholder="Message" maxlength="500" autocomplete="off"><button>Send</button></form></div></div>
+<div id="admin" hidden></div>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/nsfwjs@4.2.1/dist/browser/nsfwjs.min.js"></script>
+<script>
+const $=i=>document.getElementById(i);let id,stream,pc,ice,m,queue=[],facing='user',model,shown=false,chain=Promise.resolve();
+window.nsfwjs&&nsfwjs.load().then(x=>model=x).catch(()=>{});
+const post=(path,b)=>fetch(path,{method:'POST',body:JSON.stringify(b)}).then(r=>r.json());
+const act=(type,data)=>post('/send',{id,type,data});
+const say=(who,t)=>{const p=document.createElement('p');p.textContent=who+': '+t;$('log').append(p);$('log').scrollTop=1e9};
+function reset(text){pc&&pc.close();pc=null;m=null;queue=[];shown=false;$('them').srcObject=null;$('them').className='blur';$('log').textContent='';$('status').textContent=text}
+async function handle(d){
+ if(d.type==='ready'){reset('Looking for someone…');act('start')}
+ if(d.type==='left')reset('Looking for someone…');
+ if(d.type==='banned'){id=null;reset('You were banned for 24 hours.');stream.getTracks().forEach(t=>t.stop())}
+ if(d.type==='chat')say($('them').dataset.name,d.text);
+ if(d.type==='match'){reset(d.name+(model?'':' (tap video to unblur)'));$('them').dataset.name=d.name;m=d.m;const match=m;
+  pc=new RTCPeerConnection({iceServers:ice});stream.getTracks().forEach(t=>pc.addTrack(t,stream));
+  pc.onicecandidate=e=>e.candidate&&act('signal',{m:match,c:e.candidate});pc.ontrack=e=>$('them').srcObject=e.streams[0];
+  if(d.init){await pc.setLocalDescription(await pc.createOffer());act('signal',{m,sdp:pc.localDescription})}}
+ if(d.type==='signal'&&pc&&d.m===m){
+  if(d.sdp){await pc.setRemoteDescription(d.sdp);for(const c of queue)await pc.addIceCandidate(c);queue=[];
+   if(d.sdp.type==='offer'){await pc.setLocalDescription(await pc.createAnswer());act('signal',{m,sdp:pc.localDescription})}}
+  else pc.remoteDescription?await pc.addIceCandidate(d.c):queue.push(d.c)}}
+$('go').onclick=async()=>{$('go').disabled=true;$('err').textContent='';
+ try{const r=await post('/join',{name:$('name').value,password:$('pass').value,adult:$('adult').checked});
+  if(r.needPassword){$('pass').hidden=false;$('pass').focus()}
+  if(!r.id){$('err').textContent=r.error||'';return}
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing},audio:true});
+  ice=(await(await fetch('/config')).json()).iceServers;id=r.id;$('me').srcObject=stream;$('start').hidden=true;$('app').hidden=false;$('adm').hidden=!r.owner;
+  const es=new EventSource('/events?id='+id);es.onmessage=e=>chain=chain.then(()=>handle(JSON.parse(e.data))).catch(console.error);
+  es.onerror=()=>{es.close();id&&reset('Disconnected. Reload the page.')};
+ }catch{$('err').textContent='Allow camera and microphone, then try again.'}finally{$('go').disabled=false}};
+$('next').onclick=async()=>{reset('Looking for someone…');const r=await act('next');
+ let s=Math.ceil((r.wait||8000)/1000);const b=$('next');b.disabled=true;b.textContent='Wait '+s;
+ const t=setInterval(()=>{if(--s>0)b.textContent='Wait '+s;else{clearInterval(t);b.disabled=false;b.textContent='Next'}},1000)};
+$('flip').onclick=async()=>{const old=stream.getVideoTracks()[0];old.stop();stream.removeTrack(old);facing=facing==='user'?'environment':'user';
+ let s;try{s=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing}})}catch{facing='user';s=await navigator.mediaDevices.getUserMedia({video:true})}
+ const t=s.getVideoTracks()[0];stream.addTrack(t);$('me').srcObject=stream;$('me').className=facing==='user'?'mirror':'';
+ const sender=pc&&pc.getSenders().find(x=>x.track&&x.track.kind==='video');sender&&sender.replaceTrack(t)};
+$('report').onclick=()=>{if(!m)return;act('report');reset('Reported. Looking for someone else…')};
+$('form').onsubmit=e=>{e.preventDefault();const t=$('msg').value.trim();if(t&&m){act('chat',{text:t});say('You',t);$('msg').value=''}};
+$('them').onclick=()=>{if(!model){shown=true;$('them').className=''}};
+setInterval(async()=>{const v=$('them');if(!model||!v.videoWidth)return;const r=await model.classify(v);
+ const bad=r.filter(x=>x.className==='Porn'||x.className==='Hentai').reduce((a,x)=>a+x.probability,0)>.5;v.className=bad?'blur':''},1500);
+async function admin(cmd){const s=await act('admin',cmd),a=$('admin');a.hidden=false;a.textContent='';
+ const row=(text,label,fn)=>{const p=document.createElement('p');p.textContent=text+' ';if(label){const b=document.createElement('button');b.textContent=label;b.onclick=fn;p.append(b)}a.append(p)};
+ row('Online: '+s.online,'Close',()=>a.hidden=true);row(s.paused?'Chats are stopped':'Chats are running',s.paused?'Resume':'Stop all chats',()=>admin({pause:!s.paused}));
+ s.reports.forEach(r=>row(`Report: ${r.name} (${r.ip}) ${r.time}`,'Ban 24h',()=>admin({ban:r.ip})));s.bans.forEach(ip=>row('Banned: '+ip,'Unban',()=>admin({unban:ip})))}
+$('adm').onclick=()=>admin({});
+</script></body></html>
